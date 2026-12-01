@@ -33,3 +33,27 @@ Use typed operations, explicit state ownership, bounded queues and replaceable I
 
 Layout: `src/` domain/adapters, `tests/` fixtures, `formal/` models, `bench/` workloads, `docs/` evidence. See [spec](https://github.com/atto-lang/atto-spec) and [POC conformance](https://github.com/atto-poc/atto-poc-conformance).
 <!-- /atto-poc-roadmap-v1 -->
+
+<!-- atto-poc-implementation-v2 -->
+## Detailed implementation design (proposed)
+
+### Components and ownership
+Aggregate actor, versioned event store, snapshot codec, projection worker. Typed message contracts, explicit owners, bounded buffers.
+
+### Algorithm and implementation order
+Implement expected-version append with stable event IDs; pure fold reconstructs aggregate; snapshots carry event version and checksum; projections checkpoint sequence and apply idempotently.
+
+### Executable acceptance workload
+Model shopping cart add/remove/checkout; replay full history and snapshot+suffix, inject duplicate event and stale expected version, restart projection.
+
+### Formal obligations
+Check fold determinism, version monotonicity, snapshot equivalence and no mutation on failed append. Document assumptions, bounds, solver and counterexamples; model results do not certify compiled guests.
+
+### Benchmark
+Append p99, replay time by history size and projection lag. Pin workload, source/compiler SHA, environment and actual runner; report raw samples, allocation and peak memory.
+
+### Delivery gates
+- Deterministic Atto fixture and independent oracle; negative cases.
+- Execute real guest, then add persistence/transport and interruption tests as applicable.
+- Formal checks and applicable backend parity; AOT/zero-guest-GC require evidence. Host-only and zero-step CI are not executed guest evidence.
+<!-- /atto-poc-implementation-v2 -->
