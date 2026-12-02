@@ -12,9 +12,9 @@ define class CartLog as
   let int state = 0;
   pub append(mut self CartLog)(int expected,int event): bool {
     if expected != self.revision || self.revision >= 4; do return false; fi
-    val next = next_state(self.state,event);
+    val next = next_state(self.state,event + 0);
     if next < 0; do return false; fi
-    self.events.set(self.revision,event);
+    self.events.set(self.revision,event + 0);
     self.state = next;
     self.revision = self.revision+1;
     return true;
@@ -64,10 +64,10 @@ fnc exercise(): void {
             val before = log.current();
             val version = log.version();
             val event = inputs.get(i);
-            val accepted = log.append(version,event);
+            val accepted = log.append(version + 0,event + 0);
             if accepted; do
-              check(log.version() == version+1 && log.current() == next_state(before,event), "append transition");
-              check(!log.append(version,event), "stale retry rejected");
+              check(log.version() == version+1 && log.current() == next_state(before + 0,event + 0), "append transition");
+              check(!log.append(version + 0,event + 0), "stale retry rejected");
             else
               check(log.version() == version && log.current() == before, "rejected append atomic");
             fi
