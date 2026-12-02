@@ -23,6 +23,7 @@ define class CartLog as
   pub fnc current(): int { return self.state; }
   pub fnc replay(int prefix,int snapshot): int {
     if prefix < 0 || prefix > self.revision; do return -1; fi
+    if snapshot != self.prefix_state(prefix); do return -1; fi
     let int state = snapshot;
     let int i = prefix;
     while i < self.revision; do
@@ -32,11 +33,11 @@ define class CartLog as
     done
     return state;
   }
-  pub fnc prefix_state(int stop): int {
-    if stop < 0 || stop > self.revision; do return -1; fi
+  pub fnc prefix_state(int endIndex): int {
+    if endIndex < 0 || endIndex > self.revision; do return -1; fi
     let int state = 0;
     let int i = 0;
-    while i < stop; do
+    while i < endIndex; do
       state = next_state(state,self.events.get(i));
       i = i+1;
     done
@@ -74,6 +75,7 @@ fnc exercise(): void {
             let int cut = 0;
             while cut <= log.version(); do
               check(log.replay(cut,log.prefix_state(cut)) == log.current(), "snapshot suffix");
+              check(log.replay(cut,99) == -1, "inconsistent snapshot rejected");
               cut = cut+1;
             done
             i = i+1;
