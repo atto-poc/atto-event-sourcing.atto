@@ -57,3 +57,9 @@ Append p99, replay time by history size and projection lag. Pin workload, source
 - Execute real guest, then add persistence/transport and interruption tests as applicable.
 - Formal checks and applicable backend parity; AOT/zero-guest-GC require evidence. Host-only and zero-step CI are not executed guest evidence.
 <!-- /atto-poc-implementation-v2 -->
+
+## Executable foundation (PR qualification pending)
+
+Bounded shopping-cart event log: expected revision append, duplicate rejection, terminal checkout, deterministic replay and snapshot/suffix equivalence. No disk persistence or actor worker yet.
+
+The exact-head workflow compiles and executes the Atto package with a pinned Java compiler and independently runs Z3. A successful model is not a refinement proof or a native AOT receipt.
