@@ -1,0 +1,95 @@
+// Four event slots; 1 add, 2 remove, 3 checkout. 0 means no event.
+fnc next_state(int state,int event): int {
+  if state == 4; do return -1; fi
+  if event == 1 && state < 3; do return state+1; fi
+  if event == 2 && state > 0; do return state-1; fi
+  if event == 3 && state > 0; do return 4; fi
+  return -1;
+}
+define class CartLog as
+  let mut Array<int> events = [0,0,0,0];
+  let int revision = 0;
+  let int state = 0;
+  pub append(mut self CartLog)(int expected,int event): bool {
+    if expected != self.revision || self.revision >= 4; do return false; fi
+    val next = next_state(self.state,event);
+    if next < 0; do return false; fi
+    self.events.set(self.revision,event);
+    self.state = next;
+    self.revision = self.revision+1;
+    return true;
+  }
+  pub fnc version(): int { return self.revision; }
+  pub fnc current(): int { return self.state; }
+  pub fnc replay(int prefix,int snapshot): int {
+    if prefix < 0 || prefix > self.revision; do return -1; fi
+    let int state = snapshot;
+    let int i = prefix;
+    while i < self.revision; do
+      state = next_state(state,self.events.get(i));
+      if state < 0; do return -1; fi
+      i = i+1;
+    done
+    return state;
+  }
+  pub fnc prefix_state(int stop): int {
+    if stop < 0 || stop > self.revision; do return -1; fi
+    let int state = 0;
+    let int i = 0;
+    while i < stop; do
+      state = next_state(state,self.events.get(i));
+      i = i+1;
+    done
+    return state;
+  }
+end
+fnc check(bool ok,String scenario): void {
+  if !ok; do rt fail(scenario); fi
+}
+fnc exercise(): void {
+  let int a = 0;
+  let int cases = 0;
+  while a < 4; do
+    let int b = 0;
+    while b < 4; do
+      let int c = 0;
+      while c < 4; do
+        let int d = 0;
+        while d < 4; do
+          let mut CartLog log = new CartLog();
+          let mut Array<int> inputs = [a,b,c,d];
+          let int i = 0;
+          while i < 4; do
+            val before = log.current();
+            val version = log.version();
+            val event = inputs.get(i);
+            val accepted = log.append(version,event);
+            if accepted; do
+              check(log.version() == version+1 && log.current() == next_state(before,event), "append transition");
+              check(!log.append(version,event), "stale retry rejected");
+            else
+              check(log.version() == version && log.current() == before, "rejected append atomic");
+            fi
+            check(log.replay(0,0) == log.current(), "full replay");
+            let int cut = 0;
+            while cut <= log.version(); do
+              check(log.replay(cut,log.prefix_state(cut)) == log.current(), "snapshot suffix");
+              cut = cut+1;
+            done
+            i = i+1;
+          done
+          cases = cases+1;
+          d = d+1;
+        done
+        c = c+1;
+      done
+      b = b+1;
+    done
+    a = a+1;
+  done
+  check(cases == 256, "history enumeration");
+}
+pub fnc main(): void {
+  exercise();
+  stdio.stdout.println("PASS event-sourcing");
+}
