@@ -1,0 +1,116 @@
+// TIP TARGET SOURCE — atto-spec main @ a4902dfb (2026-12-26). NOT compiler-verified.
+// The cart aggregate as typed commands, events and a pure decide/apply pair
+// (architecture/event-sourced-actors-v1.md §4, §6).
+//
+// Same rules as the executed lane (src/main.atto `next_state`):
+//   at most 3 items; add needs room, remove needs an item, checkout needs at
+//   least one item; nothing is accepted after checkout.
+// tip/parity_test.atto checks this against the executed lane exhaustively.
+
+#![deny(unsafe)]
+
+define pub const MAX_ITEMS: int = 3;
+
+// --- typed annotations: schema identity for persisted events ---------------------------
+// `binary` retention: the schema version is part of the artifact, so
+// readers of old journals can check what they are decoding.
+
+@retention(#binary)
+@target(#enum)
+define annotation EventSchema {
+  Symbol stream;
+  int version;
+}
+
+define pub enum CartCommand as
+  AddItem
+  RemoveItem
+  Checkout
+end
+
+@EventSchema(stream: #cart, version: 2)
+#[derive(Debug, Eq)]
+define pub enum CartEvent as
+  ItemAdded
+  ItemRemoved
+  CheckedOut(int)            // items at checkout
+end
+
+define pub enum CartState as
+  Open(int)                  // item count, 0..=MAX_ITEMS
+  CheckedOut
+end
+
+define pub enum Rejection as
+  CartFull
+  CartEmpty
+  AlreadyCheckedOut
+end
+
+pub fnc initial() -> CartState :: CartState.Open(0) end
+
+// Decide: which event (if any) a command produces. Pure.
+@pure
+pub fnc decide(CartState state, CartCommand command) -> Result<CartEvent, Rejection> ::
+  match<Result<CartEvent, Rejection>> (state, command) over
+    on (CartState.CheckedOut, _) -> Err(Rejection.AlreadyCheckedOut),
+    on (CartState.Open(n), CartCommand.AddItem) when n lt MAX_ITEMS -> Ok(CartEvent.ItemAdded),
+    on (CartState.Open(_), CartCommand.AddItem) -> Err(Rejection.CartFull),
+    on (CartState.Open(n), CartCommand.RemoveItem) when n gt 0 -> Ok(CartEvent.ItemRemoved),
+    on (CartState.Open(_), CartCommand.RemoveItem) -> Err(Rejection.CartEmpty),
+    on (CartState.Open(n), CartCommand.Checkout) when n gt 0 -> Ok(CartEvent.CheckedOut(n)),
+    on (CartState.Open(_), CartCommand.Checkout) -> Err(Rejection.CartEmpty)
+  end
+end
+
+// Apply: the one reducer, for live operation and replay alike. It trusts
+// committed events (decide already validated them) but stays total.
+@pure
+@ensures(state neq CartState.CheckedOut or result eq CartState.CheckedOut)   // checkout is absorbing
+pub fnc apply(CartState state, CartEvent event) -> CartState ::
+  match<CartState> (state, event) over
+    on (CartState.Open(n), CartEvent.ItemAdded) -> CartState.Open(n + 1),
+    on (CartState.Open(n), CartEvent.ItemRemoved) -> CartState.Open(n - 1),
+    on (CartState.Open(_), CartEvent.CheckedOut(_)) -> CartState.CheckedOut,
+    on (done, _) -> done
+  end
+end
+
+pub fnc fold(CartState start, List<CartEvent> events) -> CartState ::
+  events.iter().fold(start, |state, event| -> apply(state, event))
+end
+
+// --- schema v1 (the executed lane's integer codes) ----------------------------------------
+
+pub fnc state_code(CartState state) -> int ::
+  match<int> state over
+    on CartState.Open(n) -> n,
+    on CartState.CheckedOut -> 4
+  end
+end
+
+pub fnc command_of(int code) -> Option<CartCommand> ::
+  match<Option<CartCommand>> code over
+    on 1 -> Some(CartCommand.AddItem),
+    on 2 -> Some(CartCommand.RemoveItem),
+    on 3 -> Some(CartCommand.Checkout),
+    on _ -> None
+  end
+end
+
+// Upcaster v1 -> v2 (event-sourced §10): pure, deterministic, and it never
+// rewrites history in place. Given the state before the event, it yields the
+// typed event a v1 code meant, or None for codes that were never valid.
+@pure
+pub fnc upcast_v1(CartState before, int code) -> Option<CartEvent> {
+  ^ command_of(code).and_then(|command| -> decide(before, command).ok());
+}
+
+@deprecated("v1 integer codes are read-only history; append typed CartEvent values")
+pub fnc encode_v1(CartEvent event) -> int ::
+  match<int> event over
+    on CartEvent.ItemAdded -> 1,
+    on CartEvent.ItemRemoved -> 2,
+    on CartEvent.CheckedOut(_) -> 3
+  end
+end

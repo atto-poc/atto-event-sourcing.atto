@@ -1,0 +1,52 @@
+// TIP TARGET SOURCE — atto-spec main @ a4902dfb (2026-12-26). NOT compiler-verified.
+// Demo: commands through the aggregate actor, an optimistic-concurrency
+// conflict, a full stream, and a projection that tolerates redelivery.
+
+import stdio from std.io;
+import telemetry from std.telemetry;
+import c from +tip/cart;
+import es from +tip/stream;
+
+fnc check(bool ok, string scenario) -> void {
+  unless ok { throw! new Error("FAIL " + scenario); }
+}
+
+susp fnc send(ActorRef<es.CartAggregate> cart, int expected, c.CartCommand command) -> Result<es.Revision, es.AppendError> {
+  ^ await cart.request(es.Command(expected: es.Revision(expected), :command));
+}
+
+pub susp fnc main() -> int {
+  val cart = await spawn es.CartAggregate();
+  defer || -> { terminate! cart; };
+
+  using telemetry.span("event-sourcing.demo") as mut @span {
+    val first = await send(cart, 0, c.CartCommand.AddItem);
+    check::do first eq Ok(es.Revision(1)), "first add appends at revision 1";
+
+    // Two writers both read revision 1; only the first append wins.
+    val winner = await send(cart, 1, c.CartCommand.AddItem);
+    val loser = await send(cart, 1, c.CartCommand.RemoveItem);
+    check::do winner eq Ok(es.Revision(2)), "first writer wins";
+    check::do loser eq Err(es.AppendError.WrongExpectedRevision(es.Revision(1), es.Revision(2))), "stale writer rejected";
+
+    // Rejections are atomic: the stream does not move.
+    val (revision, state) = await cart.request(es.ReadModel());
+    check::do revision eq es.Revision(2) and state eq c.CartState.Open(2), "rejection left the stream unchanged";
+
+    val out = await send(cart, 2, c.CartCommand.Checkout);
+    check::do out eq Ok(es.Revision(3)), "checkout appends";
+    val late = await send(cart, 3, c.CartCommand.AddItem);
+    check::do late eq Err(es.AppendError.Rejected(c.Rejection.AlreadyCheckedOut)), "nothing after checkout";
+
+    // The projection counts each checkout once, even when redelivered.
+    let mut stats = es.CheckoutStats(checkouts: 0, items_checked_out: 0, cursor: 0);
+    for (sequence, event) in [(1, c.CartEvent.ItemAdded), (2, c.CartEvent.ItemAdded),
+                              (3, c.CartEvent.CheckedOut(2)), (3, c.CartEvent.CheckedOut(2))] do
+      set stats <- es.project(stats, sequence, event);
+    done
+    check::do stats.checkouts eq 1 and stats.items_checked_out eq 2, "projection idempotent";
+    span.set_attribute("cart.revision", 3);
+  }
+  stdio.out << "PASS event-sourcing tip";
+  ^ 0;
+}

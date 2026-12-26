@@ -3,6 +3,11 @@
 Experimental AttoLang proof of concept. No executed evidence yet.
 
 <!-- atto-poc-roadmap-v1 -->
+## Status
+
+- **Executed lane:** `src/main.atto` (pinned Java guest qualification).
+- **Tip-of-spec implementation (2026-12-26, TARGET SOURCE, NOT_EXECUTED):** `tip/` holds a typed cart aggregate with optimistic appends, verified snapshots, a v1-to-v2 upcaster, an aggregate actor and an idempotent projection. It also exercises both annotation styles. `tip/parity_test.atto` checks it against the executed lane on all 256 histories. See [docs/TIP_CONSTRUCTS.md](docs/TIP_CONSTRUCTS.md).
+
 ## Implementation roadmap
 
 Proposed work, not verified functionality. Preserve existing evidence and holds.
