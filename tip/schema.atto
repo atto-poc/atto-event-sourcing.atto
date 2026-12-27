@@ -1,0 +1,102 @@
+// TIP TARGET SOURCE — atto-spec main (2026-12-26). NOT compiler-verified.
+// The persisted shape of the cart stream: a declarative schema, checked SQL,
+// a sealed hierarchy for stored envelopes, a small ontology of the domain,
+// and the callable helpers projections are built from.
+//
+// Constructs exercised here (feature-coverage gate, atto-poc-conformance):
+// markers/brands, define schema, checked template literals sql<...>"...",
+// sealed classes with permits, define ontology, return-first headers,
+// typed match arms, ::curry $, ::signature!, ::ref.
+
+import c from +tip/cart;
+import es from +tip/stream;
+
+define pub marker #event_sourced;
+define pub brand #stream_id;
+
+// --- storage schema -----------------------------------------------------------------------
+
+define pub schema CartJournal as
+  version 1;
+
+  table events as
+    string stream;
+    int seq check (seq > 0);
+    string kind;
+    int items;
+    primary key (stream, seq);
+  end
+end
+
+// The SQL is checked against CartJournal at build time; `?n` placeholders
+// are always bound parameters (language/checked-template-literals-v1.md).
+define pub const APPEND_SQL = sql<CartJournal>"INSERT INTO events(stream, seq, kind, items) VALUES (?1, ?2, ?3, ?4)";
+define pub const LOAD_SQL = sql<CartJournal>"SELECT kind, items FROM events WHERE stream = ?1 ORDER BY seq";
+
+// --- stored envelopes: a closed hierarchy -----------------------------------------------------
+
+define pub sealed class StoredEvent permits AddedRow, RemovedRow, CheckedOutRow as
+  pub final int seq;
+  constructor(int seq) { set self.seq <- seq; }
+end
+
+define pub final class AddedRow extends StoredEvent as
+  constructor(int seq) { super(seq); }
+end
+
+define pub final class RemovedRow extends StoredEvent as
+  constructor(int seq) { super(seq); }
+end
+
+define pub final class CheckedOutRow extends StoredEvent as
+  pub final int items;
+  constructor(int seq, int items) {
+    super(seq);
+    set self.items <- items;
+  }
+end
+
+// Return-first header; a sealed parent makes this match exhaustive with no
+// wildcard (language/sealed-class-hierarchies-v1.md).
+pub fnc c.CartEvent <- decode(StoredEvent row) ::
+  match<c.CartEvent> row over
+    is AddedRow as _ : c.CartEvent -> c.CartEvent.ItemAdded,
+    is RemovedRow as _ : c.CartEvent -> c.CartEvent.ItemRemoved,
+    is CheckedOutRow as out : c.CartEvent -> c.CartEvent.CheckedOut(out.items)
+  end
+end
+
+pub fnc StoredEvent <- encode(int seq, c.CartEvent event) ::
+  match<StoredEvent> event over
+    on c.CartEvent.ItemAdded : StoredEvent -> new AddedRow(seq),
+    on c.CartEvent.ItemRemoved : StoredEvent -> new RemovedRow(seq),
+    on c.CartEvent.CheckedOut(items) : StoredEvent -> new CheckedOutRow(seq, items)
+  end
+end
+
+// --- the domain as an ontology ------------------------------------------------------------------
+
+define ontology CartDomain as
+  concept Cart;
+  concept Item;
+  concept Checkout;
+  relation Cart contains Item;
+  relation Checkout closes Cart;
+end
+
+// --- projection helpers ---------------------------------------------------------------------------
+
+// Revenue-style weighting for the checkout projection: weight per item.
+fnc weighted_items(int weight, int items) -> int :: weight * items end
+
+// `::curry $, $` turns the two-input helper into a chain of one-input
+// callables, `::ref` selects it without invoking, and `::signature!`
+// reads its shape (language/explicit-invocation-v1.md).
+define pub const CURRIED_WEIGHT = weighted_items::curry $, $;
+define pub const WEIGHT_REF = weighted_items::ref;
+
+pub fnc projection_arity() -> int :: weighted_items::signature!.arity end
+
+pub fnc replay_stored(List<StoredEvent> rows) -> c.CartState ::
+  c.fold(c.initial(), rows.iter().map(|row| -> decode(row)).collect(max_items = es.MAX_EVENTS))
+end
