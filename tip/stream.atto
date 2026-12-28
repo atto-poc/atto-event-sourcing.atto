@@ -1,0 +1,127 @@
+// TIP TARGET SOURCE — atto-spec main @ a4902dfb (2026-12-26). NOT compiler-verified.
+// The event stream, the aggregate actor and a projection.
+//
+// Stream rules (same as the executed lane's CartLog):
+//   * append is optimistic: it names the revision it expects, and a stale or
+//     repeated append is rejected without changing anything;
+//   * a stream holds at most MAX_EVENTS events (bounded journal);
+//   * a snapshot at a prefix is accepted only if it equals the fold of that
+//     prefix, so an inconsistent snapshot can never seed a replay.
+//
+// architecture/event-sourced-actors-v1.md: decide -> append -> apply,
+// snapshots as accelerators (§8), projections with their own cursor (§9).
+
+import actors from std.actors;
+import c from +tip/cart;
+
+define pub const MAX_EVENTS: int = 4;
+
+define pub newtype Revision(int)
+  where value gte 0;
+end
+
+define pub enum AppendError as
+  WrongExpectedRevision(Revision, Revision)   // expected, actual
+  StreamFull
+  Rejected(c.Rejection)
+end
+
+#[derive(Debug, Clone)]
+define pub struct Stream as
+  List<c.CartEvent> events;
+  c.CartState state;
+end
+
+pub fnc empty_stream() -> Stream :: Stream(events: [], state: c.initial()) end
+
+mtd (self: Stream) revision() -> Revision :: Revision(self.events.length) end
+
+// Command handling with optimistic concurrency. Atomic: every rejection
+// returns the stream unchanged.
+pub fnc handle(Stream stream, Revision expected, c.CartCommand command) -> Result<Stream, AppendError> {
+  guard expected eq stream.revision() {
+    return Err(AppendError.WrongExpectedRevision(expected, stream.revision()));
+  }
+  guard stream.events.length lt MAX_EVENTS {
+    return Err(AppendError.StreamFull);
+  }
+  val event = c.decide(stream.state, command).map_err(|why| -> AppendError.Rejected(why))?;
+  ^ Ok(Stream(events: [...stream.events, event], state: c.apply(stream.state, event)));
+}
+
+pub fnc prefix_state(Stream stream, int cut) -> Option<c.CartState> {
+  guard cut gte 0 and cut lte stream.events.length { return None; }
+  ^ Some(c.fold(c.initial(), stream.events.slice(0, cut)));
+}
+
+// Replay from a snapshot taken at `cut`. The snapshot is verified, never
+// trusted: if it disagrees with the committed prefix, replay fails closed.
+pub fnc replay(Stream stream, int cut, c.CartState snapshot) -> Option<c.CartState> {
+  val expected = prefix_state(stream, cut)?;
+  guard expected eq snapshot { return None; }
+  ^ Some(c.fold(snapshot, stream.events.slice(cut, stream.events.length)));
+}
+
+// --- the aggregate actor -----------------------------------------------------------------------
+
+define pub class Command implements actors.UnaryRequest<Result<Revision, AppendError>> as
+  const Revision expected;
+  const c.CartCommand command;
+end
+
+define pub class ReadModel implements actors.UnaryRequest<(Revision, c.CartState)> as end
+
+@mailbox_capacity(32)
+define pub serial durable actor CartAggregate receives Command | ReadModel emits c.CartEvent as
+  state {
+    let Stream stream: empty_stream();
+  }
+
+  receive(ActorMail<Command | ReadModel> mail) -> void using state.read, state.write {
+    do match<void> mail.value over
+      is Command as request -> {
+        val (result, emitted) = self.handle_state(critical-write |mut st| -> {
+          val next = handle(st.stream, request.expected, request.command);
+          do match<void> next over
+            on Ok(stream) -> { st.stream = stream; }
+            on Err() -> {}
+          end
+          ^ (next.map(|stream| -> stream.revision()), next.ok().map(|stream| -> stream.events.last().unwrap()));
+        });
+        // Publish only committed events, after the state change.
+        do match<void> emitted over
+          on Some(event) -> { emit(event); }
+          on None -> {}
+        end
+        mail.respond_with(result).or_throw();
+      }
+      is ReadModel as _ -> {
+        mail.respond_with(self.handle_state(critical-read |st| -> (st.stream.revision(), st.stream.state))).or_throw();
+      }
+    end
+  }
+end
+
+// --- a projection ---------------------------------------------------------------------------------
+// A CQRS read model with its own cursor (event-sourced §9): how many
+// checkouts happened and how many items they carried. Delivery may repeat;
+// the cursor makes it idempotent.
+
+#[derive(Debug, Eq)]
+define pub struct CheckoutStats as
+  int checkouts;
+  int items_checked_out;
+  int cursor;
+end
+
+pub fnc project(CheckoutStats stats, int sequence, c.CartEvent event) -> CheckoutStats {
+  guard sequence gt stats.cursor { return stats; }          // duplicate or stale delivery
+  ^ match<CheckoutStats> event over
+    on c.CartEvent.CheckedOut(items) -> stats with {
+      checkouts: stats.checkouts + 1,
+      items_checked_out: stats.items_checked_out + items,
+      cursor: sequence
+    },
+    on _ -> stats with {cursor: sequence}
+  end;
+}

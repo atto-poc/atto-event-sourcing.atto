@@ -1,0 +1,110 @@
+// TIP TARGET SOURCE — atto-spec main @ a4902dfb (2026-12-26). NOT compiler-verified.
+// Parity with the executed lane (src/main.atto, run by
+// .github/workflows/qualification.yml). Every 4-event history over codes
+// 0..3 (4^4 = 256, the executed lane's own inventory) is driven through BOTH
+// the executed CartLog and the tip stream, step by step, comparing:
+// accepted vs rejected, revision, state, stale-retry rejection, full replay,
+// and snapshot replay at every cut (including an inconsistent snapshot).
+
+#![deny(unsafe)]
+
+import assert from std.assert;
+import stdio from std.io;
+import legacy from +src/main;
+import c from +tip/cart;
+import es from +tip/stream;
+
+fnc step(es.Stream stream, int code) -> Result<es.Stream, es.AppendError> ::
+  match<Result<es.Stream, es.AppendError>> c.command_of(code) over
+    on Some(command) -> es.handle(stream, stream.revision(), command),
+    on None -> Err(es.AppendError.Rejected(c.Rejection.CartEmpty))   // code 0: no command
+  end
+end
+
+#[test]
+fnc every_history_matches_the_executed_lane() -> void {
+  let mut histories = 0;
+  for a in 0..4 do
+    for b in 0..4 do
+      for d3 in 0..4 do
+        for d4 in 0..4 do
+          let mut log = new legacy.CartLog();
+          let mut tip = es.empty_stream();
+          for code in [a, b, d3, d4] do
+            val version = log.version();
+            val accepted = log.append(version, code);
+            val next = step(tip, code);
+            assert.equal::do accepted, next.is_ok();
+            if accepted do
+              set tip <- next.unwrap();
+              // A stale retry (same expected revision) is rejected by both.
+              val retried = c.command_of(code).map(|command| -> es.handle(tip, es.Revision(version), command));
+              assert.true::do !log.append(version, code);
+              assert.true::do retried.map(|r| -> r.is_err()).unwrap_or(true);
+            fi
+            assert.equal::do tip.revision().value, log.version();
+            assert.equal::do c.state_code(tip.state), log.current();
+            // Full replay and snapshot replay at every cut.
+            val full = es.replay(tip, 0, c.initial());
+            assert.true::do full eq Some(tip.state);
+            assert.equal::do log.replay(0, 0), log.current();
+            for cut in 0..=tip.events.length do
+              val snapshot = es.prefix_state(tip, cut).unwrap();
+              val resumed = es.replay(tip, cut, snapshot);
+              assert.true::do resumed eq Some(tip.state);
+              assert.equal::do log.replay(cut, log.prefix_state(cut)), log.current();
+              // A snapshot that disagrees with the committed prefix is refused.
+              val wrong = if snapshot eq c.CartState.CheckedOut then c.CartState.Open(0) else c.CartState.CheckedOut fi;
+              assert.true::do es.replay(tip, cut, wrong) eq None;
+              assert.equal::do log.replay(cut, 99), -1;
+            done
+          done
+          set histories += 1;
+        done
+      done
+    done
+  done
+  assert.equal::do histories, 256;
+}
+
+#[test]
+fnc upcaster_reads_v1_history() -> void {
+  // v1 history [add, add, remove, checkout] upcasts to typed v2 events.
+  let mut state = c.initial();
+  let mut upcast = List<c.CartEvent>.empty();
+  for code in [1, 1, 2, 3] do
+    val event = c.upcast_v1(state, code).unwrap();
+    upcast.push(event);
+    set state <- c.apply(state, event);
+  done
+  assert.true::do upcast eq [c.CartEvent.ItemAdded, c.CartEvent.ItemAdded, c.CartEvent.ItemRemoved, c.CartEvent.CheckedOut(1)];
+  assert.true::do c.upcast_v1(c.CartState.Open(0), 2).is_none();      // remove from empty never existed
+}
+
+#[test]
+fnc projection_is_idempotent() -> void {
+  val start = es.CheckoutStats(checkouts: 0, items_checked_out: 0, cursor: 0);
+  val once = es.project(start, 1, c.CartEvent.CheckedOut(2));
+  val twice = es.project(once, 1, c.CartEvent.CheckedOut(2));          // redelivery
+  assert.true::do twice eq once;
+  assert.equal::do twice.items_checked_out, 2;
+}
+
+pub fnc main() -> int {
+  val tests: List<(string, fnc() -> void)> = [
+    ("every_history_matches_the_executed_lane", every_history_matches_the_executed_lane),
+    ("upcaster_reads_v1_history", upcaster_reads_v1_history),
+    ("projection_is_idempotent", projection_is_idempotent)
+  ];
+  let mut failed = 0;
+  for (name, test) in tests do
+    do match<void> trap! test() over
+      on Ok(_) -> { stdio.out << "PASS ${name}"; }
+      on Err(error) -> {
+        stdio.out << "FAIL ${name}: ${error.message}";
+        set failed += 1;
+      }
+    end
+  done
+  ^ if failed eq 0 then 0 else 1 fi;
+}

@@ -1,12 +1,12 @@
 // Four event slots; 1 add, 2 remove, 3 checkout. 0 means no event.
-fnc next_state(int state,int event): int {
+pub fnc next_state(int state,int event): int {
   if state == 4; do return -1; fi
   if event == 1 && state < 3; do return state+1; fi
   if event == 2 && state > 0; do return state-1; fi
   if event == 3 && state > 0; do return 4; fi
   return -1;
 }
-define class CartLog as
+define pub class CartLog as
   let mut Array<int> events = [0,0,0,0];
   let int revision = 0;
   let int state = 0;
