@@ -65,8 +65,8 @@ pub fnc replay(Stream stream, int cut, c.CartState snapshot) -> Option<c.CartSta
 // --- the aggregate actor -----------------------------------------------------------------------
 
 define pub class Command implements actors.UnaryRequest<Result<Revision, AppendError>> as
-  const Revision expected;
-  const c.CartCommand command;
+  val Revision expected;
+  val c.CartCommand command;
 end
 
 define pub class ReadModel implements actors.UnaryRequest<(Revision, c.CartState)> as end
@@ -83,7 +83,7 @@ define pub serial durable actor CartAggregate receives Command | ReadModel emits
         val (result, emitted) = self.handle_state(critical-write |mut st| -> {
           val next = handle(st.stream, request.expected, request.command);
           do match<void> next over
-            on Ok(stream) -> { st.stream = stream; }
+            on Ok(stream) -> { set st.stream <- stream; }
             on Err() -> {}
           end
           ^ (next.map(|stream| -> stream.revision()), next.ok().map(|stream| -> stream.events.last().unwrap()));

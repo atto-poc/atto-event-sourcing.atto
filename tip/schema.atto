@@ -35,23 +35,26 @@ define pub const LOAD_SQL = sql<CartJournal>"SELECT kind, items FROM events WHER
 
 // --- stored envelopes: a closed hierarchy -----------------------------------------------------
 
+// The sealed parent closes the hierarchy. Each row holds its own fields: the
+// spec has no base-constructor call.
 define pub sealed class StoredEvent permits AddedRow, RemovedRow, CheckedOutRow as
+end
+
+define pub final class AddedRow extends StoredEvent as
   pub final int seq;
   constructor(int seq) { set self.seq <- seq; }
 end
 
-define pub final class AddedRow extends StoredEvent as
-  constructor(int seq) { super(seq); }
-end
-
 define pub final class RemovedRow extends StoredEvent as
-  constructor(int seq) { super(seq); }
+  pub final int seq;
+  constructor(int seq) { set self.seq <- seq; }
 end
 
 define pub final class CheckedOutRow extends StoredEvent as
+  pub final int seq;
   pub final int items;
   constructor(int seq, int items) {
-    super(seq);
+    set self.seq <- seq;
     set self.items <- items;
   }
 end
@@ -60,8 +63,8 @@ end
 // wildcard (language/sealed-class-hierarchies-v1.md).
 pub fnc c.CartEvent <- decode(StoredEvent row) ::
   match<c.CartEvent> row over
-    is AddedRow as _ : c.CartEvent -> c.CartEvent.ItemAdded,
-    is RemovedRow as _ : c.CartEvent -> c.CartEvent.ItemRemoved,
+    is AddedRow : c.CartEvent -> c.CartEvent.ItemAdded,
+    is RemovedRow : c.CartEvent -> c.CartEvent.ItemRemoved,
     is CheckedOutRow as out : c.CartEvent -> c.CartEvent.CheckedOut(out.items)
   end
 end
@@ -96,6 +99,12 @@ define pub const CURRIED_WEIGHT = weighted_items::curry $, $;
 define pub const WEIGHT_REF = weighted_items::ref;
 
 pub fnc projection_arity() -> int :: weighted_items::signature!.arity end
+
+// Rows stream in from storage; the mapping lambda is `susp`, so a slow page
+// suspends this task, not the carrier (language/canonical-lambdas-and-closures-v1.md).
+pub susp fnc decode_stream(Stream<StoredEvent> rows) -> List<c.CartEvent> {
+  ^ await rows.map_async(susp |row| -> { ^ decode(row); }).collect(max_items = es.MAX_EVENTS);
+}
 
 pub fnc replay_stored(List<StoredEvent> rows) -> c.CartState ::
   c.fold(c.initial(), rows.iter().map(|row| -> decode(row)).collect(max_items = es.MAX_EVENTS))
